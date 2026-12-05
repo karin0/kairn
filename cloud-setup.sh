@@ -17,7 +17,7 @@ git_is_recent() {
 
 if ! git_is_recent; then
     key=$(curl -fsS --max-time 60 "https://keyserver.ubuntu.com/pks/lookup?op=get&search=0x$ppa_key")
-    gpg --show-keys --with-colons <<<"$key" | grep -q "^fpr:*$ppa_key:"
+    grep -q "^fpr:*$ppa_key:" < <(gpg --show-keys --with-colons <<<"$key")
     install -d /etc/apt/keyrings
     gpg --dearmor --yes -o "$keyring" <<<"$key"
     codename=$(sed -n 's/^VERSION_CODENAME=//p' /etc/os-release)
