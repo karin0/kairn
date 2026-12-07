@@ -18,7 +18,7 @@ const SESSION_URL_PREFIX: &str = "https://claude.ai/code/session_";
 /// Any line holding this text, in any letter case, would publish a session URL.
 const SESSION_URL_MARK: &str = "claude.ai/code/session_";
 const CAIRN_TRAILER: &str = "Cairn:";
-const LOCAL_ID_VAR: &str = "CLAUDE_CODE_SESSION_ID";
+const LOCAL_ID_VARS: &[&str] = &["CLAUDE_CODE_SESSION_ID", "ANTIGRAVITY_CONVERSATION_ID"];
 const BRIDGE_ID_VAR: &str = "CLAUDE_CODE_BRIDGE_SESSION_ID";
 const BRIDGE_ID_PREFIX: &str = "session_";
 const REMOTE_ID_PREFIX: &str = "01";
@@ -40,8 +40,8 @@ holder of the secret key can read.
 
 kairn seal <public-key> <message-file>
     The commit-msg hook. It replaces each `Claude-Session: <URL>` line with a `Cairn:` line,
-    and also seals the session IDs in CLAUDE_CODE_SESSION_ID and
-    CLAUDE_CODE_BRIDGE_SESSION_ID. Committing with --no-verify would publish the session
+    and also seals the session IDs in CLAUDE_CODE_SESSION_ID, ANTIGRAVITY_CONVERSATION_ID,
+    and CLAUDE_CODE_BRIDGE_SESSION_ID. Committing with --no-verify would publish the session
     URL.
 
 kairn open <rev>
@@ -61,7 +61,7 @@ struct Session {
 impl Session {
     fn from_env() -> Result<Self> {
         Ok(Self {
-            local: env_id(LOCAL_ID_VAR, "UUID", parse_uuid)?,
+            local: local_id_from_env()?,
             remote: env_id(BRIDGE_ID_VAR, "session_<ID>", |value| {
                 value
                     .strip_prefix(BRIDGE_ID_PREFIX)
@@ -127,6 +127,22 @@ fn at<T>(path: &Path, result: io::Result<T>) -> Result<T> {
     result.map_err(|e| format!("{}: {e}", path.display()).into())
 }
 
+fn local_id_from_env() -> Result<Option<u128>> {
+    let mut found: Option<(&str, u128)> = None;
+    for &name in LOCAL_ID_VARS {
+        let Some(id) = env_id(name, "UUID", parse_uuid)? else {
+            continue;
+        };
+        if let Some((prev_name, prev_id)) = found
+            && prev_id != id
+        {
+            return Err(format!("{prev_name} and {name} disagree").into());
+        }
+        found = Some((name, id));
+    }
+    Ok(found.map(|(_, id)| id))
+}
+
 fn env_id(name: &str, form: &str, parse: impl Fn(&str) -> Option<u128>) -> Result<Option<u128>> {
     env::var_os(name)
         .filter(|value| !value.is_empty())
@@ -134,7 +150,7 @@ fn env_id(name: &str, form: &str, parse: impl Fn(&str) -> Option<u128>) -> Resul
             value.to_str().and_then(&parse).ok_or_else(|| {
                 format!(
                     "{name} is not a {form}: {}. \
-                        Claude Code set an unexpected value, so report it to the user.",
+                        An unexpected value was set, so report it to the user.",
                     value.display()
                 )
                 .into()

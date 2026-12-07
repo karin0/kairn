@@ -9,7 +9,7 @@ kairn hides the session from readers of the repository only. Anthropic can still
 ## Commands
 
 - `kairn keygen` writes a new secret key to `$XDG_CONFIG_HOME/kairn/secret.key`, or `~/.config/kairn/secret.key`, and prints the public key. It refuses to overwrite an existing key.
-- `kairn seal <public-key> <message-file>` is the hook. It seals the local ID from `CLAUDE_CODE_SESSION_ID`, which names the transcript `~/.claude/projects/<project>/<UUID>.jsonl`, and the remote ID from the `Claude-Session:` line or `CLAUDE_CODE_BRIDGE_SESSION_ID`. A session URL on any other line fails the hook, and so does a malformed or disagreeing ID. The hook checks comment lines and the diff that `git commit -v` adds, since git removes them only after the hook runs and only in some cleanup modes, so a commit whose staged diff holds a session URL must be made without `-v`.
+- `kairn seal <public-key> <message-file>` is the hook. It seals the local ID from `CLAUDE_CODE_SESSION_ID` or `ANTIGRAVITY_CONVERSATION_ID`, and the remote ID from the `Claude-Session:` line or `CLAUDE_CODE_BRIDGE_SESSION_ID`. A session URL on any other line fails the hook, and so does a malformed or disagreeing ID. The hook checks comment lines and the diff that `git commit -v` adds, since git removes them only after the hook runs and only in some cleanup modes, so a commit whose staged diff holds a session URL must be made without `-v`.
 - `kairn open <rev>` prints the local ID and the session URL of each `Cairn:` line of a commit.
 
 ## Ciphertext format

@@ -6,6 +6,7 @@ use tempfile::TempDir;
 const KAIRN: &str = env!("CARGO_BIN_EXE_kairn");
 const URL: &str = "https://claude.ai/code/session_01AbCdEfGhJkMnPqRsTuVwXy";
 const LOCAL_ID_VAR: &str = "CLAUDE_CODE_SESSION_ID";
+const ANTIGRAVITY_ID_VAR: &str = "ANTIGRAVITY_CONVERSATION_ID";
 const BRIDGE_ID_VAR: &str = "CLAUDE_CODE_BRIDGE_SESSION_ID";
 const LOCAL: &str = "12345678-1234-4abc-8def-0123456789ab";
 const LOCAL_ENV: &[(&str, &str)] = &[(LOCAL_ID_VAR, LOCAL)];
@@ -43,6 +44,7 @@ impl Sandbox {
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env_remove(LOCAL_ID_VAR)
+            .env_remove(ANTIGRAVITY_ID_VAR)
             .env_remove(BRIDGE_ID_VAR)
             .envs(env.iter().copied())
             .output()
@@ -174,6 +176,32 @@ fn open_fails_on_a_commit_without_cairn() {
     let sandbox = Sandbox::new();
     assert!(sandbox.commit(&[], "test: plain").status.success());
     assert!(!sandbox.try_run(KAIRN, &["open", "HEAD"]).status.success());
+}
+
+#[test]
+fn antigravity_conversation_id_is_sealed_and_opens() {
+    let sandbox = Sandbox::new();
+    let commit = sandbox.commit(&[(ANTIGRAVITY_ID_VAR, LOCAL)], "test: antigravity");
+    assert!(commit.status.success(), "{commit:?}");
+    assert_eq!(sandbox.open(), format!("{LOCAL}\n"));
+}
+
+#[test]
+fn conflicting_local_session_ids_abort() {
+    let sandbox = Sandbox::new();
+    let other = "12345678-1234-4abc-8def-0123456789ac";
+    let commit = sandbox.commit(
+        &[(LOCAL_ID_VAR, LOCAL), (ANTIGRAVITY_ID_VAR, other)],
+        "test: conflict",
+    );
+    assert!(!commit.status.success());
+
+    let matching = sandbox.commit(
+        &[(LOCAL_ID_VAR, LOCAL), (ANTIGRAVITY_ID_VAR, LOCAL)],
+        "test: matching",
+    );
+    assert!(matching.status.success(), "{matching:?}");
+    assert_eq!(sandbox.open(), format!("{LOCAL}\n"));
 }
 
 #[test]
