@@ -1,7 +1,7 @@
 use std::env;
 use std::error::Error;
 use std::fs::{self, OpenOptions};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
@@ -31,8 +31,8 @@ const BRAILLE_BASE: u32 = 0x2800;
 const SECRET_KEY_FILE: &str = "secret.key";
 const SEAL_HINT: &str = "Committing with --no-verify would publish the session URL. \
     `kairn --help` explains the hook.";
-const USAGE: &str = "usage: kairn keygen | kairn seal <public-key> <message-file> | kairn open <rev> \
-    | kairn --help";
+const USAGE: &str = "usage: kairn keygen | kairn seal <public-key> [<message-file>] \
+    | kairn open <rev|ciphertext|-> | kairn --help";
 const HELP: &str = "\
 kairn keeps Claude Code session URLs out of public commit messages. It runs as a git
 commit-msg hook and seals the session of each commit into a `Cairn:` line, which only the
@@ -44,8 +44,13 @@ kairn seal <public-key> <message-file>
     and CLAUDE_CODE_BRIDGE_SESSION_ID. Committing with --no-verify would publish the session
     URL.
 
-kairn open <rev>
-    Prints the local session ID and the session URL of each `Cairn:` line of a commit.
+kairn seal <public-key>
+    Prints a `Cairn:` line for the current environment session to stdout, or prints nothing
+    when no session variable is set.
+
+kairn open <rev|ciphertext|->
+    Prints the local session ID and the session URL of each `Cairn:` line in a commit, in
+    stdin when given `-`, or in a `Cairn:` line or bare braille ciphertext argument.
 
 kairn keygen
     Creates a secret key, unless one exists, and prints its public key.
@@ -97,11 +102,12 @@ fn run() -> Result<()> {
         .as_slice()
     {
         ["keygen"] => println!("{}", encode_key(keygen(&kairn_dir()?)?.as_bytes())),
+        ["seal", key] => seal_stdout(key)?,
         ["seal", key, path] => seal(key, Path::new(path))
             .map_err(|e| format!("commit-msg hook rejected the commit: {e}\n{SEAL_HINT}"))?,
-        ["open", rev] => {
+        ["open", target] => {
             let key = read_secret_key(&kairn_dir()?)?;
-            for session in open_commit(&key, rev)? {
+            for session in open_target(&key, target)? {
                 for line in session.lines() {
                     println!("{line}");
                 }
@@ -109,6 +115,15 @@ fn run() -> Result<()> {
         }
         ["--help"] => print!("{HELP}"),
         _ => return Err(USAGE.into()),
+    }
+    Ok(())
+}
+
+fn seal_stdout(key: &str) -> Result<()> {
+    let key = PublicKey::from(decode_key(key)?);
+    let ambient = Session::from_env()?;
+    if ambient != Session::default() {
+        println!("{CAIRN_TRAILER} {}", seal_session(&key, ambient)?);
     }
     Ok(())
 }
@@ -364,6 +379,44 @@ fn open_session(key: &SecretKey, value: &str) -> Result<Session> {
     }
 }
 
+fn is_braille(text: &str) -> bool {
+    !text.is_empty()
+        && text.chars().all(|c| {
+            u32::from(c)
+                .checked_sub(BRAILLE_BASE)
+                .and_then(|b| u8::try_from(b).ok())
+                .is_some()
+        })
+}
+
+fn open_text(key: &SecretKey, text: &str, source: &str) -> Result<Vec<Session>> {
+    let sessions = text
+        .lines()
+        .filter_map(|line| trailer_value(line, CAIRN_TRAILER))
+        .map(|value| open_session(key, value.trim()))
+        .collect::<Result<Vec<_>>>()?;
+    if sessions.is_empty() {
+        return Err(format!("{source} has no Cairn line").into());
+    }
+    Ok(sessions)
+}
+
+fn open_target(key: &SecretKey, target: &str) -> Result<Vec<Session>> {
+    if target == "-" {
+        let mut text = String::new();
+        io::stdin().read_to_string(&mut text)?;
+        return open_text(key, &text, "stdin");
+    }
+    let trimmed = target.trim();
+    if let Some(value) = trailer_value(trimmed, CAIRN_TRAILER) {
+        return Ok(vec![open_session(key, value.trim())?]);
+    }
+    if is_braille(trimmed) {
+        return Ok(vec![open_session(key, trimmed)?]);
+    }
+    open_commit(key, target)
+}
+
 fn open_commit(key: &SecretKey, rev: &str) -> Result<Vec<Session>> {
     let output = Command::new("git")
         .args(["log", "-1", "--format=%B", "--end-of-options", rev])
@@ -374,15 +427,7 @@ fn open_commit(key: &SecretKey, rev: &str) -> Result<Vec<Session>> {
     if !output.status.success() {
         return Err(format!("git log exited with {}", output.status).into());
     }
-    let sessions = String::from_utf8(output.stdout)?
-        .lines()
-        .filter_map(|line| trailer_value(line, CAIRN_TRAILER))
-        .map(|value| open_session(key, value.trim()))
-        .collect::<Result<Vec<_>>>()?;
-    if sessions.is_empty() {
-        return Err(format!("{rev} has no Cairn line").into());
-    }
-    Ok(sessions)
+    open_text(key, &String::from_utf8(output.stdout)?, rev)
 }
 
 #[cfg(test)]

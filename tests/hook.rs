@@ -1,5 +1,6 @@
 use std::fs;
-use std::process::{Command, Output};
+use std::io::Write;
+use std::process::{Command, Output, Stdio};
 
 use tempfile::TempDir;
 
@@ -13,16 +14,19 @@ const LOCAL_ENV: &[(&str, &str)] = &[(LOCAL_ID_VAR, LOCAL)];
 
 struct Sandbox {
     dir: TempDir,
+    public: String,
 }
 
 impl Sandbox {
     fn new() -> Self {
-        let sandbox = Self {
+        let mut sandbox = Self {
             dir: tempfile::tempdir().unwrap(),
+            public: String::new(),
         };
         fs::create_dir(sandbox.dir.path().join("repo")).unwrap();
         let public = String::from_utf8(sandbox.run(KAIRN, &["keygen"]).stdout).unwrap();
-        let hook = format!("{KAIRN} seal {}", public.trim());
+        sandbox.public = public.trim().to_string();
+        let hook = format!("{KAIRN} seal {}", sandbox.public);
         sandbox.run("git", &["init", "-q"]);
         for (key, value) in [
             ("user.name", "test"),
@@ -49,6 +53,30 @@ impl Sandbox {
             .envs(env.iter().copied())
             .output()
             .unwrap()
+    }
+
+    fn try_run_stdin(&self, stdin: &str, program: &str, args: &[&str]) -> Output {
+        let mut child = Command::new(program)
+            .args(args)
+            .current_dir(self.dir.path().join("repo"))
+            .env("XDG_CONFIG_HOME", self.dir.path().join("config"))
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env_remove(LOCAL_ID_VAR)
+            .env_remove(ANTIGRAVITY_ID_VAR)
+            .env_remove(BRIDGE_ID_VAR)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(stdin.as_bytes())
+            .unwrap();
+        child.wait_with_output().unwrap()
     }
 
     fn try_run(&self, program: &str, args: &[&str]) -> Output {
@@ -212,4 +240,48 @@ fn help_describes_the_hook() {
         help.contains("kairn seal <public-key> <message-file>"),
         "{help}"
     );
+}
+
+#[test]
+fn seal_without_file_prints_cairn_and_opens_directly_or_from_stdin() {
+    let sandbox = Sandbox::new();
+    let bridge = (BRIDGE_ID_VAR, "session_01AbCdEfGhJkMnPqRsTuVwXy");
+    let out = sandbox.try_run_in(
+        &[(ANTIGRAVITY_ID_VAR, LOCAL), bridge],
+        KAIRN,
+        &["seal", &sandbox.public],
+    );
+    assert!(out.status.success(), "{out:?}");
+    let line = String::from_utf8(out.stdout).unwrap();
+    let ciphertext = line
+        .strip_prefix("Cairn: ")
+        .and_then(|tail| tail.strip_suffix('\n'))
+        .unwrap();
+
+    let expected = format!("{LOCAL}\n{URL}\n");
+    assert_eq!(
+        String::from_utf8(sandbox.run(KAIRN, &["open", ciphertext]).stdout).unwrap(),
+        expected
+    );
+    assert_eq!(
+        String::from_utf8(sandbox.run(KAIRN, &["open", line.trim()]).stdout).unwrap(),
+        expected
+    );
+    let piped = sandbox.try_run_stdin(&format!("comment body\n\n{line}"), KAIRN, &["open", "-"]);
+    assert!(piped.status.success(), "{piped:?}");
+    assert_eq!(String::from_utf8(piped.stdout).unwrap(), expected);
+
+    let empty = sandbox.try_run_in(&[], KAIRN, &["seal", &sandbox.public]);
+    assert!(empty.status.success(), "{empty:?}");
+    assert_eq!(empty.stdout, b"");
+
+    let no_cairn = sandbox.try_run_stdin("plain text\n", KAIRN, &["open", "-"]);
+    assert!(!no_cairn.status.success());
+
+    let malformed = sandbox.try_run_in(
+        &[(LOCAL_ID_VAR, "not-a-uuid")],
+        KAIRN,
+        &["seal", &sandbox.public],
+    );
+    assert!(!malformed.status.success());
 }
